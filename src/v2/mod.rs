@@ -362,7 +362,7 @@ pub(crate) async fn send<T: DeserializeOwned>(
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.trim().parse::<u64>().ok())
         .map(Duration::from_secs);
-    let text = resp.text().await.unwrap_or_default();
+    let text = resp.text().await?;
 
     Err(match serde_json::from_str::<ErrorEnvelope>(&text) {
         Ok(ErrorEnvelope {
@@ -400,6 +400,11 @@ pub(crate) async fn exec(req: RequestBuilder) -> Result<(), CiderError> {
     send::<Empty>(req).await.map(|_| ())
 }
 
+/// The least a listing must contain, for when Cider leaves out the total.
+pub(crate) fn known_total(offset: u32, items: usize) -> u32 {
+    offset.saturating_add(u32::try_from(items).unwrap_or(u32::MAX))
+}
+
 /// Fetch one page of a `{ data: { items }, meta: { offset, limit, total } }`
 /// listing. `limit` is clamped to `1..=max_limit`.
 pub(crate) async fn fetch_page<T: DeserializeOwned>(
@@ -417,7 +422,7 @@ pub(crate) async fn fetch_page<T: DeserializeOwned>(
     let meta = env.meta.unwrap_or(PageMeta {
         offset,
         limit,
-        total: 0,
+        total: known_total(offset, env.data.items.len()),
     });
     Ok(Page {
         items: env.data.items,

@@ -229,6 +229,12 @@ impl Library<'_> {
 pub(super) fn encode(segment: &str) -> String {
     use std::fmt::Write as _;
 
+    // URL parsers resolve these even when percent-encoded, so encode twice:
+    // Cider then sees an ID that does not exist.
+    if matches!(segment, "." | "..") {
+        return segment.replace('.', "%252E");
+    }
+
     let mut out = String::with_capacity(segment.len());
     for b in segment.bytes() {
         if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
@@ -243,6 +249,13 @@ pub(super) fn encode(segment: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::encode;
+
+    #[test]
+    fn dot_segments_stay_in_place() {
+        let url = format!("http://x/library/playlists/{}/songs", encode(".."));
+        let url = reqwest::Url::parse(&url).unwrap();
+        assert_eq!(url.path(), "/library/playlists/%252E%252E/songs");
+    }
 
     #[test]
     fn encode_leaves_ids_alone_and_escapes_the_rest() {

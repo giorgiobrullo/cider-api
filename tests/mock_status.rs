@@ -1,5 +1,6 @@
 mod common;
 
+use cider_api::CiderError;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, ResponseTemplate};
 
@@ -194,4 +195,90 @@ async fn now_playing_is_none_for_a_stub_without_track() {
         .mount(&server)
         .await;
     assert!(client.now_playing().await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn redirects_are_errors_and_never_leak_the_token() {
+    let (elsewhere, _) = common::setup().await;
+    Mock::given(wiremock::matchers::any())
+        .respond_with(ResponseTemplate::new(200).set_body_string("{}"))
+        .expect(0)
+        .mount(&elsewhere)
+        .await;
+    let (server, client) = common::setup().await;
+    let client = client.with_token("secret");
+    Mock::given(wiremock::matchers::any())
+        .respond_with(ResponseTemplate::new(307).insert_header("location", elsewhere.uri()))
+        .mount(&server)
+        .await;
+    assert!(client.play().await.is_err());
+    assert!(client.now_playing().await.is_err());
+    assert!(client.v2().playback().play().await.is_err());
+}
+
+#[tokio::test]
+async fn every_v1_call_recognises_a_rejected_token() {
+    let (server, client) = common::setup().await;
+    Mock::given(wiremock::matchers::any())
+        // A body that would parse, to prove the status is looked at
+        .respond_with(ResponseTemplate::new(403).set_body_string(r#"{"volume":1,"value":1}"#))
+        .mount(&server)
+        .await;
+    let unauthorized = |e: Option<CiderError>| matches!(e, Some(CiderError::Unauthorized));
+    assert!(unauthorized(client.get_volume().await.err()));
+    assert!(unauthorized(client.get_repeat_mode().await.err()));
+    assert!(unauthorized(client.get_shuffle_mode().await.err()));
+    assert!(unauthorized(client.get_autoplay().await.err()));
+    assert!(unauthorized(client.play().await.err()));
+    assert!(unauthorized(client.seek(1.0).await.err()));
+    assert!(unauthorized(client.set_volume(1.0).await.err()));
+}
+
+#[tokio::test]
+async fn odd_metadata_does_not_hide_the_track() {
+    let (server, client) = common::setup().await;
+    let track = r#"{"name":"Song","artistName":null,"artwork":null,"genreNames":null,
+        "durationInMillis":234000.0,"trackNumber":null,"hasLyrics":null,
+        "playParams":{"id":123,"kind":"song","catalogId":456}}"#;
+    Mock::given(path("/api/v1/playback/now-playing"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_string(format!(r#"{{"status":"ok","info":{track}}}"#)),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(path("/api/v2/playback/now-playing"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(format!(r#"{{"data":{track}}}"#)))
+        .mount(&server)
+        .await;
+    let v1 = client.now_playing().await.unwrap().unwrap();
+    let v2 = client.v2().playback().now_playing().await.unwrap().unwrap();
+    for track in [v1, v2] {
+        assert_eq!(track.duration_in_millis, 234_000);
+        assert_eq!(track.song_id(), Some("123"));
+        assert_eq!(track.play_params.unwrap().shareable_id(), Some("456"));
+    }
+}
+
+#[tokio::test]
+async fn raw_catalog_paths_cannot_reach_other_endpoints() {
+    let (server, client) = common::setup().await;
+    Mock::given(wiremock::matchers::any())
+        .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"data":{}}"#))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let v2 = client.v2();
+    for path in [
+        "../../client/tokens",
+        "v1/%2e%2e/../../client/tokens",
+        "v1/.\t./../../config",
+    ] {
+        let result = v2.catalog().raw(path).await;
+        assert!(
+            matches!(&result, Err(e) if e.code() == Some("INVALID_REQUEST")),
+            "{path}: {result:?}"
+        );
+    }
+    v2.catalog().raw("v1/me/storefront?x=../..").await.unwrap();
 }

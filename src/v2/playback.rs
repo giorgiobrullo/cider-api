@@ -56,7 +56,9 @@ impl Playback<'_> {
         {
             return Ok(None);
         }
-        Ok(serde_json::from_value(value).ok())
+        serde_json::from_value(value)
+            .map(Some)
+            .map_err(|e| CiderError::Api(format!("Unexpected track format: {e}")))
     }
 
     /// Get the transport state.
@@ -149,6 +151,8 @@ impl Playback<'_> {
     ///
     /// By default Cider restarts the current track when it is past the first
     /// few seconds. Pass `force = true` to always jump to the previous track.
+    /// After [`Queue::jump`](super::Queue::jump) that is the track played
+    /// before the jump, not the one above it in the queue.
     ///
     /// # Errors
     ///
@@ -189,6 +193,10 @@ impl Playback<'_> {
     }
 
     /// Play an Apple Music URL.
+    ///
+    /// Use the full link Apple Music shares, including the name part
+    /// (`…/it/album/veridis-quo/697194953?i=697196125`). Cider accepts a link
+    /// it cannot play without an error, and nothing happens.
     ///
     /// # Errors
     ///

@@ -4,7 +4,7 @@
 
 //! Apple Music catalog endpoints of the v2 API.
 
-use reqwest::Method;
+use reqwest::{Method, RequestBuilder};
 use serde_json::Value;
 
 use super::library::encode;
@@ -125,6 +125,18 @@ impl Catalog<'_> {
     /// outside `v1/`. See also the [type-level docs](Self#errors).
     pub async fn raw(&self, path: &str) -> Result<Value, CiderError> {
         let path = format!("/amapi/raw/{}", path.trim_start_matches('/'));
-        fetch(self.v2.req(Method::GET, &path).timeout(REMOTE_TIMEOUT)).await
+        let req = self.v2.req(Method::GET, &path).timeout(REMOTE_TIMEOUT);
+        // `..` segments are resolved while the URL is parsed, so check the
+        // result: it must not reach another endpoint of Cider.
+        let url = req.try_clone().map(RequestBuilder::build).transpose()?;
+        if !url.is_some_and(|r| r.url().path().contains("/api/v2/amapi/raw/")) {
+            return Err(CiderError::Server {
+                status: 400,
+                code: "INVALID_REQUEST".into(),
+                message: "The path leaves the Apple Music API".into(),
+                retry_after: None,
+            });
+        }
+        fetch(req).await
     }
 }

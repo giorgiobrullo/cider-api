@@ -41,7 +41,7 @@ impl Queue<'_> {
         let meta = env.meta.unwrap_or(PageMeta {
             offset,
             limit,
-            total: 0,
+            total: super::known_total(offset, env.data.items.len()),
         });
         Ok(QueuePage {
             items: env.data.items,
@@ -96,6 +96,11 @@ impl Queue<'_> {
     /// When autoplay has appended suggestions to the queue, the item goes
     /// after the tracks the user queued and before those suggestions — not
     /// at the very last index.
+    ///
+    /// Cider confirms before the item is in the queue, and items added right
+    /// after each other can end up in a different order. If the order
+    /// matters, wait until [`list`](Self::list) shows an item before adding
+    /// the next.
     ///
     /// # Errors
     ///

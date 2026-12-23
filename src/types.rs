@@ -11,7 +11,50 @@
 //!
 //! The response shapes match the [Cider RPC documentation](https://cider.sh/docs/client/rpc).
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
+
+// ─── Lenient parsing ─────────────────────────────────────────────────────────
+//
+// One odd field must not make a whole track or queue disappear.
+
+/// `null` means the default.
+fn null_default<'de, D: Deserializer<'de>, T: Default + Deserialize<'de>>(
+    d: D,
+) -> Result<T, D::Error> {
+    Ok(Option::deserialize(d)?.unwrap_or_default())
+}
+
+/// A whole number that may arrive as `null` or as a float (`234000.0`).
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn whole<'de, D: Deserializer<'de>, T: Default + TryFrom<u64>>(d: D) -> Result<T, D::Error> {
+    let value = Option::<f64>::deserialize(d)?.unwrap_or_default();
+    // `as` saturates, and turns negative values into zero
+    Ok(T::try_from(value.round() as u64).unwrap_or_default())
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Id {
+    Text(String),
+    Number(u64),
+}
+
+impl From<Id> for String {
+    fn from(id: Id) -> Self {
+        match id {
+            Id::Text(id) => id,
+            Id::Number(id) => id.to_string(),
+        }
+    }
+}
+
+fn id<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    Id::deserialize(d).map(Into::into)
+}
+
+fn optional_id<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Ok(Option::<Id>::deserialize(d)?.map(Into::into))
+}
 
 // ─── Response wrapper ────────────────────────────────────────────────────────
 
@@ -64,15 +107,15 @@ pub struct ApiResponse<T> {
 #[serde(rename_all = "camelCase")]
 pub struct Artwork {
     /// Image width in pixels.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "whole")]
     pub width: u32,
 
     /// Image height in pixels.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "whole")]
     pub height: u32,
 
     /// URL template — may contain `{w}` and `{h}` size placeholders.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub url: String,
 
     /// Primary text color (hex, e.g. `"eaccc1"`). Present on station artwork.
@@ -127,13 +170,19 @@ impl Artwork {
 pub struct PlayParams {
     /// Apple Music ID: a catalog ID, or a library ID (`"i.…"`) when the track
     /// was played from the user's library.
+    #[serde(deserialize_with = "id")]
     pub id: String,
 
     /// Item kind — `"song"`, `"album"`, `"playlist"`, `"radioStation"`, etc.
     pub kind: String,
 
     /// Catalog ID of a library track, if it has one.
-    #[serde(rename = "catalogId", default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "catalogId",
+        default,
+        deserialize_with = "optional_id",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub catalog_id: Option<String>,
 }
 
@@ -188,23 +237,23 @@ pub struct Preview {
 #[allow(clippy::struct_excessive_bools)]
 pub struct NowPlaying {
     /// Song name.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub name: String,
 
     /// Artist name.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub artist_name: String,
 
     /// Album name.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub album_name: String,
 
     /// Artwork information.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub artwork: Artwork,
 
     /// Total duration in milliseconds.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "whole")]
     pub duration_in_millis: u64,
 
     // ── Identifiers ──
@@ -222,40 +271,40 @@ pub struct NowPlaying {
 
     // ── Playback state (injected by Cider, not in the Apple Music catalog) ──
     /// Current playback position in seconds.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub current_playback_time: f64,
 
     /// Remaining playback time in seconds.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub remaining_time: f64,
 
     /// Shuffle mode — `0` = off, `1` = on.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "whole")]
     pub shuffle_mode: u8,
 
     /// Repeat mode — `0` = off, `1` = repeat one, `2` = repeat all.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "whole")]
     pub repeat_mode: u8,
 
     /// Whether the track is in the user's favorites.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub in_favorites: bool,
 
     /// Whether the track is in the user's library.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub in_library: bool,
 
     // ── Catalog metadata ──
     /// Genre names (e.g. `["Electronic", "Music"]`).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub genre_names: Vec<String>,
 
     /// Track number on the album.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "whole")]
     pub track_number: u32,
 
     /// Disc number on the album.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "whole")]
     pub disc_number: u32,
 
     /// Release date as an ISO-8601 string (e.g. `"2016-05-27T12:00:00Z"`).
@@ -271,31 +320,31 @@ pub struct NowPlaying {
     pub composer_name: Option<String>,
 
     /// Whether the track has lyrics.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub has_lyrics: bool,
 
     /// Whether the track has time-synced (karaoke-style) lyrics.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub has_time_synced_lyrics: bool,
 
     /// Whether vocal attenuation (sing-along mode) is available.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub is_vocal_attenuation_allowed: bool,
 
     /// Legacy flag — replaced by [`is_apple_digital_master`](Self::is_apple_digital_master).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub is_mastered_for_itunes: bool,
 
     /// Whether the track is an Apple Digital Master (high-resolution master).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub is_apple_digital_master: bool,
 
     /// Audio traits (e.g. `["atmos", "lossless", "lossy-stereo", "spatial"]`).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub audio_traits: Vec<String>,
 
     /// Audio preview URLs.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub previews: Vec<Preview>,
 }
 
@@ -438,19 +487,19 @@ impl QueueItem {
 #[allow(clippy::struct_excessive_bools)]
 pub struct QueueItemAttributes {
     /// Song name.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub name: String,
 
     /// Artist name.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub artist_name: String,
 
     /// Album name.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub album_name: String,
 
     /// Total duration in milliseconds.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "whole")]
     pub duration_in_millis: u64,
 
     // ── Identifiers ──
@@ -472,15 +521,15 @@ pub struct QueueItemAttributes {
 
     // ── Catalog metadata ──
     /// Genre names.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub genre_names: Vec<String>,
 
     /// Track number on the album.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "whole")]
     pub track_number: u32,
 
     /// Disc number on the album.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "whole")]
     pub disc_number: u32,
 
     /// Release date as an ISO-8601 string.
@@ -496,40 +545,40 @@ pub struct QueueItemAttributes {
     pub composer_name: Option<String>,
 
     /// Whether the track has lyrics.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub has_lyrics: bool,
 
     /// Whether the track has time-synced lyrics.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub has_time_synced_lyrics: bool,
 
     /// Whether vocal attenuation is available.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub is_vocal_attenuation_allowed: bool,
 
     /// Legacy Mastered for iTunes flag.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub is_mastered_for_itunes: bool,
 
     /// Whether the track is an Apple Digital Master.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub is_apple_digital_master: bool,
 
     /// Audio traits (e.g. `["lossless", "lossy-stereo"]`).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub audio_traits: Vec<String>,
 
     /// Audio preview URLs.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub previews: Vec<Preview>,
 
     // ── Playback state (injected by Cider) ──
     /// Current playback position in seconds.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub current_playback_time: f64,
 
     /// Remaining playback time in seconds.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub remaining_time: f64,
 }
 

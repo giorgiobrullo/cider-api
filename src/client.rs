@@ -174,12 +174,31 @@ impl std::fmt::Debug for CiderClient {
     }
 }
 
+fn http_client() -> Client {
+    Client::builder()
+        .connect_timeout(CONNECTION_TIMEOUT)
+        .timeout(REQUEST_TIMEOUT)
+        .pool_max_idle_per_host(2)
+        .pool_idle_timeout(Duration::from_secs(10))
+        .tcp_keepalive(None)
+        // Cider is local and never redirects. Following a redirect or a
+        // system proxy would hand the API token to somebody else.
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .build()
+        .expect("Failed to build HTTP client")
+}
+
 /// Turn an error status into an error, keeping a rejected token recognisable.
 fn check_status(resp: reqwest::Response) -> Result<reqwest::Response, CiderError> {
     match resp.status() {
         reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN => {
             Err(CiderError::Unauthorized)
         }
+        status if status.is_redirection() => Err(CiderError::Api(format!(
+            "Unexpected redirect (HTTP {})",
+            status.as_u16()
+        ))),
         _ => Ok(resp.error_for_status()?),
     }
 }
@@ -199,14 +218,7 @@ impl CiderClient {
     /// possible if TLS initialisation fails at the OS level).
     #[must_use]
     pub fn with_port(port: u16) -> Self {
-        let http = Client::builder()
-            .connect_timeout(CONNECTION_TIMEOUT)
-            .timeout(REQUEST_TIMEOUT)
-            .pool_max_idle_per_host(2)
-            .pool_idle_timeout(Duration::from_secs(10))
-            .tcp_keepalive(None)
-            .build()
-            .expect("Failed to build HTTP client");
+        let http = http_client();
 
         Self {
             http,
@@ -221,14 +233,7 @@ impl CiderClient {
     #[doc(hidden)]
     #[must_use]
     pub fn with_base_url(base_url: impl Into<String>) -> Self {
-        let http = Client::builder()
-            .connect_timeout(CONNECTION_TIMEOUT)
-            .timeout(REQUEST_TIMEOUT)
-            .pool_max_idle_per_host(2)
-            .pool_idle_timeout(Duration::from_secs(10))
-            .tcp_keepalive(None)
-            .build()
-            .expect("Failed to build HTTP client");
+        let http = http_client();
 
         Self {
             http,
@@ -413,10 +418,7 @@ impl CiderClient {
     ///
     /// Returns [`CiderError`] if the request fails or the server rejects it.
     pub async fn play(&self) -> Result<(), CiderError> {
-        self.request(reqwest::Method::POST, "/play")
-            .send()
-            .await?
-            .error_for_status()?;
+        check_status(self.request(reqwest::Method::POST, "/play").send().await?)?;
         Ok(())
     }
 
@@ -426,10 +428,7 @@ impl CiderClient {
     ///
     /// Returns [`CiderError`] if the request fails or the server rejects it.
     pub async fn pause(&self) -> Result<(), CiderError> {
-        self.request(reqwest::Method::POST, "/pause")
-            .send()
-            .await?
-            .error_for_status()?;
+        check_status(self.request(reqwest::Method::POST, "/pause").send().await?)?;
         Ok(())
     }
 
@@ -439,10 +438,11 @@ impl CiderClient {
     ///
     /// Returns [`CiderError`] if the request fails or the server rejects it.
     pub async fn play_pause(&self) -> Result<(), CiderError> {
-        self.request(reqwest::Method::POST, "/playpause")
-            .send()
-            .await?
-            .error_for_status()?;
+        check_status(
+            self.request(reqwest::Method::POST, "/playpause")
+                .send()
+                .await?,
+        )?;
         Ok(())
     }
 
@@ -452,10 +452,7 @@ impl CiderClient {
     ///
     /// Returns [`CiderError`] if the request fails or the server rejects it.
     pub async fn stop(&self) -> Result<(), CiderError> {
-        self.request(reqwest::Method::POST, "/stop")
-            .send()
-            .await?
-            .error_for_status()?;
+        check_status(self.request(reqwest::Method::POST, "/stop").send().await?)?;
         Ok(())
     }
 
@@ -467,10 +464,7 @@ impl CiderClient {
     ///
     /// Returns [`CiderError`] if the request fails or the server rejects it.
     pub async fn next(&self) -> Result<(), CiderError> {
-        self.request(reqwest::Method::POST, "/next")
-            .send()
-            .await?
-            .error_for_status()?;
+        check_status(self.request(reqwest::Method::POST, "/next").send().await?)?;
         Ok(())
     }
 
@@ -480,10 +474,11 @@ impl CiderClient {
     ///
     /// Returns [`CiderError`] if the request fails or the server rejects it.
     pub async fn previous(&self) -> Result<(), CiderError> {
-        self.request(reqwest::Method::POST, "/previous")
-            .send()
-            .await?
-            .error_for_status()?;
+        check_status(
+            self.request(reqwest::Method::POST, "/previous")
+                .send()
+                .await?,
+        )?;
         Ok(())
     }
 
@@ -497,13 +492,14 @@ impl CiderClient {
     ///
     /// Returns [`CiderError`] if the request fails or the server rejects it.
     pub async fn seek(&self, position_secs: f64) -> Result<(), CiderError> {
-        self.request(reqwest::Method::POST, "/seek")
-            .json(&SeekRequest {
-                position: position_secs,
-            })
-            .send()
-            .await?
-            .error_for_status()?;
+        check_status(
+            self.request(reqwest::Method::POST, "/seek")
+                .json(&SeekRequest {
+                    position: position_secs,
+                })
+                .send()
+                .await?,
+        )?;
         Ok(())
     }
 
@@ -533,13 +529,14 @@ impl CiderClient {
     ///
     /// Returns [`CiderError`] if the request fails or the server rejects it.
     pub async fn play_url(&self, url: &str) -> Result<(), CiderError> {
-        self.request(reqwest::Method::POST, "/play-url")
-            .json(&PlayUrlRequest {
-                url: url.to_string(),
-            })
-            .send()
-            .await?
-            .error_for_status()?;
+        check_status(
+            self.request(reqwest::Method::POST, "/play-url")
+                .json(&PlayUrlRequest {
+                    url: url.to_string(),
+                })
+                .send()
+                .await?,
+        )?;
         Ok(())
     }
 
@@ -554,14 +551,15 @@ impl CiderClient {
     ///
     /// Returns [`CiderError`] if the request fails or the server rejects it.
     pub async fn play_item(&self, item_type: &str, id: &str) -> Result<(), CiderError> {
-        self.request(reqwest::Method::POST, "/play-item")
-            .json(&PlayItemRequest {
-                item_type: item_type.to_string(),
-                id: id.to_string(),
-            })
-            .send()
-            .await?
-            .error_for_status()?;
+        check_status(
+            self.request(reqwest::Method::POST, "/play-item")
+                .json(&PlayItemRequest {
+                    item_type: item_type.to_string(),
+                    id: id.to_string(),
+                })
+                .send()
+                .await?,
+        )?;
         Ok(())
     }
 
@@ -575,13 +573,14 @@ impl CiderClient {
     ///
     /// Returns [`CiderError`] if the request fails or the server rejects it.
     pub async fn play_item_href(&self, href: &str) -> Result<(), CiderError> {
-        self.request(reqwest::Method::POST, "/play-item-href")
-            .json(&PlayItemHrefRequest {
-                href: href.to_string(),
-            })
-            .send()
-            .await?
-            .error_for_status()?;
+        check_status(
+            self.request(reqwest::Method::POST, "/play-item-href")
+                .json(&PlayItemHrefRequest {
+                    href: href.to_string(),
+                })
+                .send()
+                .await?,
+        )?;
         Ok(())
     }
 
@@ -596,14 +595,15 @@ impl CiderClient {
     ///
     /// Returns [`CiderError`] if the request fails or the server rejects it.
     pub async fn play_next(&self, item_type: &str, id: &str) -> Result<(), CiderError> {
-        self.request(reqwest::Method::POST, "/play-next")
-            .json(&PlayItemRequest {
-                item_type: item_type.to_string(),
-                id: id.to_string(),
-            })
-            .send()
-            .await?
-            .error_for_status()?;
+        check_status(
+            self.request(reqwest::Method::POST, "/play-next")
+                .json(&PlayItemRequest {
+                    item_type: item_type.to_string(),
+                    id: id.to_string(),
+                })
+                .send()
+                .await?,
+        )?;
         Ok(())
     }
 
@@ -618,14 +618,15 @@ impl CiderClient {
     ///
     /// Returns [`CiderError`] if the request fails or the server rejects it.
     pub async fn play_later(&self, item_type: &str, id: &str) -> Result<(), CiderError> {
-        self.request(reqwest::Method::POST, "/play-later")
-            .json(&PlayItemRequest {
-                item_type: item_type.to_string(),
-                id: id.to_string(),
-            })
-            .send()
-            .await?
-            .error_for_status()?;
+        check_status(
+            self.request(reqwest::Method::POST, "/play-later")
+                .json(&PlayItemRequest {
+                    item_type: item_type.to_string(),
+                    id: id.to_string(),
+                })
+                .send()
+                .await?,
+        )?;
         Ok(())
     }
 
@@ -676,15 +677,16 @@ impl CiderClient {
         start_index: u32,
         destination_index: u32,
     ) -> Result<(), CiderError> {
-        self.request(reqwest::Method::POST, "/queue/move-to-position")
-            .json(&QueueMoveRequest {
-                start_index,
-                destination_index,
-                return_queue: None,
-            })
-            .send()
-            .await?
-            .error_for_status()?;
+        check_status(
+            self.request(reqwest::Method::POST, "/queue/move-to-position")
+                .json(&QueueMoveRequest {
+                    start_index,
+                    destination_index,
+                    return_queue: None,
+                })
+                .send()
+                .await?,
+        )?;
         Ok(())
     }
 
@@ -696,11 +698,12 @@ impl CiderClient {
     ///
     /// Returns [`CiderError`] if the request fails or the server rejects it.
     pub async fn queue_remove_by_index(&self, index: u32) -> Result<(), CiderError> {
-        self.request(reqwest::Method::POST, "/queue/remove-by-index")
-            .json(&QueueRemoveRequest { index })
-            .send()
-            .await?
-            .error_for_status()?;
+        check_status(
+            self.request(reqwest::Method::POST, "/queue/remove-by-index")
+                .json(&QueueRemoveRequest { index })
+                .send()
+                .await?,
+        )?;
         Ok(())
     }
 
@@ -712,11 +715,12 @@ impl CiderClient {
     ///
     /// Returns [`CiderError`] if the request fails or the server rejects it.
     pub async fn queue_change_to_index(&self, index: u32) -> Result<(), CiderError> {
-        self.request(reqwest::Method::POST, "/queue/change-to-index")
-            .json(&QueueRemoveRequest { index })
-            .send()
-            .await?
-            .error_for_status()?;
+        check_status(
+            self.request(reqwest::Method::POST, "/queue/change-to-index")
+                .json(&QueueRemoveRequest { index })
+                .send()
+                .await?,
+        )?;
         Ok(())
     }
 
@@ -726,10 +730,11 @@ impl CiderClient {
     ///
     /// Returns [`CiderError`] if the request fails or the server rejects it.
     pub async fn clear_queue(&self) -> Result<(), CiderError> {
-        self.request(reqwest::Method::POST, "/queue/clear-queue")
-            .send()
-            .await?
-            .error_for_status()?;
+        check_status(
+            self.request(reqwest::Method::POST, "/queue/clear-queue")
+                .send()
+                .await?,
+        )?;
         Ok(())
     }
 
@@ -741,12 +746,10 @@ impl CiderClient {
     ///
     /// Returns [`CiderError`] if the request fails or the response cannot be parsed.
     pub async fn get_volume(&self) -> Result<f32, CiderError> {
-        let resp: ApiResponse<VolumeResponse> = self
-            .request(reqwest::Method::GET, "/volume")
-            .send()
-            .await?
-            .json()
-            .await?;
+        let resp: ApiResponse<VolumeResponse> =
+            check_status(self.request(reqwest::Method::GET, "/volume").send().await?)?
+                .json()
+                .await?;
 
         Ok(resp.data.volume)
     }
@@ -757,13 +760,14 @@ impl CiderClient {
     ///
     /// Returns [`CiderError`] if the request fails or the server rejects it.
     pub async fn set_volume(&self, volume: f32) -> Result<(), CiderError> {
-        self.request(reqwest::Method::POST, "/volume")
-            .json(&VolumeRequest {
-                volume: volume.clamp(0.0, 1.0),
-            })
-            .send()
-            .await?
-            .error_for_status()?;
+        check_status(
+            self.request(reqwest::Method::POST, "/volume")
+                .json(&VolumeRequest {
+                    volume: volume.clamp(0.0, 1.0),
+                })
+                .send()
+                .await?,
+        )?;
         Ok(())
     }
 
@@ -777,10 +781,11 @@ impl CiderClient {
     ///
     /// Returns [`CiderError`] if the request fails or the server rejects it.
     pub async fn add_to_library(&self) -> Result<(), CiderError> {
-        self.request(reqwest::Method::POST, "/add-to-library")
-            .send()
-            .await?
-            .error_for_status()?;
+        check_status(
+            self.request(reqwest::Method::POST, "/add-to-library")
+                .send()
+                .await?,
+        )?;
         Ok(())
     }
 
@@ -796,13 +801,14 @@ impl CiderClient {
     ///
     /// Returns [`CiderError`] if the request fails or the server rejects it.
     pub async fn set_rating(&self, rating: i8) -> Result<(), CiderError> {
-        self.request(reqwest::Method::POST, "/set-rating")
-            .json(&RatingRequest {
-                rating: rating.clamp(-1, 1),
-            })
-            .send()
-            .await?
-            .error_for_status()?;
+        check_status(
+            self.request(reqwest::Method::POST, "/set-rating")
+                .json(&RatingRequest {
+                    rating: rating.clamp(-1, 1),
+                })
+                .send()
+                .await?,
+        )?;
         Ok(())
     }
 
@@ -818,12 +824,13 @@ impl CiderClient {
     ///
     /// Returns [`CiderError`] if the request fails or the response cannot be parsed.
     pub async fn get_repeat_mode(&self) -> Result<u8, CiderError> {
-        let resp: ApiResponse<RepeatModeResponse> = self
-            .request(reqwest::Method::GET, "/repeat-mode")
-            .send()
-            .await?
-            .json()
-            .await?;
+        let resp: ApiResponse<RepeatModeResponse> = check_status(
+            self.request(reqwest::Method::GET, "/repeat-mode")
+                .send()
+                .await?,
+        )?
+        .json()
+        .await?;
 
         Ok(resp.data.value)
     }
@@ -834,10 +841,11 @@ impl CiderClient {
     ///
     /// Returns [`CiderError`] if the request fails or the server rejects it.
     pub async fn toggle_repeat(&self) -> Result<(), CiderError> {
-        self.request(reqwest::Method::POST, "/toggle-repeat")
-            .send()
-            .await?
-            .error_for_status()?;
+        check_status(
+            self.request(reqwest::Method::POST, "/toggle-repeat")
+                .send()
+                .await?,
+        )?;
         Ok(())
     }
 
@@ -847,12 +855,13 @@ impl CiderClient {
     ///
     /// Returns [`CiderError`] if the request fails or the response cannot be parsed.
     pub async fn get_shuffle_mode(&self) -> Result<u8, CiderError> {
-        let resp: ApiResponse<ShuffleModeResponse> = self
-            .request(reqwest::Method::GET, "/shuffle-mode")
-            .send()
-            .await?
-            .json()
-            .await?;
+        let resp: ApiResponse<ShuffleModeResponse> = check_status(
+            self.request(reqwest::Method::GET, "/shuffle-mode")
+                .send()
+                .await?,
+        )?
+        .json()
+        .await?;
 
         Ok(resp.data.value)
     }
@@ -863,10 +872,11 @@ impl CiderClient {
     ///
     /// Returns [`CiderError`] if the request fails or the server rejects it.
     pub async fn toggle_shuffle(&self) -> Result<(), CiderError> {
-        self.request(reqwest::Method::POST, "/toggle-shuffle")
-            .send()
-            .await?
-            .error_for_status()?;
+        check_status(
+            self.request(reqwest::Method::POST, "/toggle-shuffle")
+                .send()
+                .await?,
+        )?;
         Ok(())
     }
 
@@ -876,12 +886,13 @@ impl CiderClient {
     ///
     /// Returns [`CiderError`] if the request fails or the response cannot be parsed.
     pub async fn get_autoplay(&self) -> Result<bool, CiderError> {
-        let resp: ApiResponse<AutoplayResponse> = self
-            .request(reqwest::Method::GET, "/autoplay")
-            .send()
-            .await?
-            .json()
-            .await?;
+        let resp: ApiResponse<AutoplayResponse> = check_status(
+            self.request(reqwest::Method::GET, "/autoplay")
+                .send()
+                .await?,
+        )?
+        .json()
+        .await?;
 
         Ok(resp.data.value)
     }
@@ -892,10 +903,11 @@ impl CiderClient {
     ///
     /// Returns [`CiderError`] if the request fails or the server rejects it.
     pub async fn toggle_autoplay(&self) -> Result<(), CiderError> {
-        self.request(reqwest::Method::POST, "/toggle-autoplay")
-            .send()
-            .await?
-            .error_for_status()?;
+        check_status(
+            self.request(reqwest::Method::POST, "/toggle-autoplay")
+                .send()
+                .await?,
+        )?;
         Ok(())
     }
 

@@ -54,8 +54,8 @@ const CHANNEL: &str = "API:Playback";
 /// How long to wait for the connection and Socket.IO handshake.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Events buffered while the consumer is not polling. Older events are kept
-/// and new ones dropped once the buffer is full.
+/// Events buffered while the consumer is not polling. Once the buffer is full,
+/// [`Event::Lagged`] is queued and new events are dropped until there is room.
 const BUFFER: usize = 1024;
 
 // ─── Payload types ───────────────────────────────────────────────────────────
@@ -301,6 +301,10 @@ pub enum Event {
     /// A playlist was written, from the API or from Cider's UI
     /// (`libraryStatus.playlistChanged`).
     PlaylistChanged(PlaylistChange),
+    /// Events were lost because the stream was not polled for too long. Fetch
+    /// the current state again, e.g. with
+    /// [`Playback::snapshot`](super::Playback::snapshot).
+    Lagged,
     /// An event this crate version has no type for.
     Other {
         /// Cider's event name, e.g. `"playbackStatus.somethingNew"`.
@@ -508,6 +512,8 @@ pub(crate) async fn connect(base_url: &str) -> Result<EventStream, CiderError> {
     Ok(EventStream { rx, task })
 }
 
+type EventSender = mpsc::Sender<Result<Event, CiderError>>;
+type Spare = mpsc::OwnedPermit<Result<Event, CiderError>>;
 type Socket =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
@@ -526,7 +532,35 @@ async fn next_text(ws: &mut Socket) -> Result<String, CiderError> {
     }
 }
 
-async fn pump(mut ws: Socket, tx: mpsc::Sender<Result<Event, CiderError>>, silence: Duration) {
+/// Queue an event without waiting. `spare` is a slot kept free for
+/// [`Event::Lagged`], which is therefore always the last event before a gap.
+/// Returns `false` once the stream is gone.
+fn push(tx: &EventSender, spare: &mut Option<Spare>, event: Event) -> bool {
+    use mpsc::error::TrySendError::{Closed, Full};
+
+    if spare.is_none() {
+        match tx.clone().try_reserve_owned() {
+            Ok(permit) => *spare = Some(permit),
+            // Still behind, and `Lagged` is still waiting to be read
+            Err(Full(_)) => return true,
+            Err(Closed(_)) => return false,
+        }
+    }
+    match tx.try_send(Ok(event)) {
+        Ok(()) => true,
+        Err(Full(_)) => {
+            tracing::warn!("event buffer full; dropping Cider events");
+            if let Some(permit) = spare.take() {
+                permit.send(Ok(Event::Lagged));
+            }
+            true
+        }
+        Err(Closed(_)) => false,
+    }
+}
+
+async fn pump(mut ws: Socket, tx: EventSender, silence: Duration) {
+    let mut spare = None;
     loop {
         let message = match tokio::time::timeout(silence, ws.next()).await {
             Err(_) => {
@@ -551,10 +585,14 @@ async fn pump(mut ws: Socket, tx: mpsc::Sender<Result<Event, CiderError>>, silen
 
         if text == "2" {
             // Engine.IO ping → pong.
-            if let Err(e) = ws.send(Message::text("3")).await {
-                let _ = tx.send(Err(stream_err("connection lost", e))).await;
-                return;
-            }
+            let sent = tokio::time::timeout(silence, ws.send(Message::text("3"))).await;
+            let error = match sent {
+                Ok(Ok(())) => continue,
+                Ok(Err(e)) => stream_err("connection lost", e),
+                Err(_) => CiderError::Events("Cider stopped reading; connection lost".into()),
+            };
+            let _ = tx.send(Err(error)).await;
+            return;
         } else if text == "41" || text == "1" {
             // Socket.IO disconnect / Engine.IO close.
             return;
@@ -569,12 +607,8 @@ async fn pump(mut ws: Socket, tx: mpsc::Sender<Result<Event, CiderError>>, silen
                 continue;
             };
             let event = Event::from_message(&wire.kind, wire.data);
-            match tx.try_send(Ok(event)) {
-                Ok(()) => {}
-                Err(mpsc::error::TrySendError::Full(_)) => {
-                    tracing::warn!("event buffer full; dropping a Cider event");
-                }
-                Err(mpsc::error::TrySendError::Closed(_)) => return,
+            if !push(&tx, &mut spare, event) {
+                return;
             }
         }
     }
@@ -584,6 +618,27 @@ async fn pump(mut ws: Socket, tx: mpsc::Sender<Result<Event, CiderError>>, silen
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn a_gap_is_always_announced() {
+        let (tx, mut rx) = mpsc::channel(4);
+        let mut spare = None;
+        let volume = |n: u8| Event::VolumeChanged(f32::from(n));
+        for n in 0..10 {
+            assert!(push(&tx, &mut spare, volume(n)));
+        }
+        for n in 0..3u8 {
+            let event = rx.recv().await.unwrap().unwrap();
+            assert!(matches!(event, Event::VolumeChanged(v) if v == f32::from(n)));
+        }
+        // Room again: later events follow the notice
+        assert!(push(&tx, &mut spare, volume(10)));
+        assert!(matches!(rx.recv().await, Some(Ok(Event::Lagged))));
+        assert!(matches!(rx.recv().await, Some(Ok(Event::VolumeChanged(v))) if v == 10.0));
+        assert!(rx.try_recv().is_err());
+        drop(rx);
+        assert!(!push(&tx, &mut spare, volume(11)));
+    }
 
     #[test]
     fn socket_url_from_base_url() {

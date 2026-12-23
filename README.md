@@ -143,7 +143,7 @@ while let Some(event) = events.next().await {
 }
 ```
 
-Events cover the current track, playback state and position, transitions, volume/repeat/shuffle, every audio setting, the queue and playlist writes. Anything this crate has no type for arrives as `Event::Other { kind, data }`. Cider may deliver the same event twice. The stream ends when Cider closes the connection; call `events()` again to reconnect.
+Events cover the current track, playback state and position, transitions, volume/repeat/shuffle, every audio setting, the queue and playlist writes. Anything this crate has no type for arrives as `Event::Other { kind, data }`. Cider may deliver the same event twice. If you poll too rarely and events are lost, you get `Event::Lagged`: fetch the state again. The stream ends when Cider closes the connection; call `events()` again to reconnect.
 
 ### Scoped tokens
 
@@ -271,3 +271,4 @@ async fn example() {
 
 - [Cider](https://cider.sh) running with an Apple Music subscription
 - API enabled in Cider: **Settings > Connectivity > Manage External Application Access**
+- Rust 1.85 or later. On older toolchains than the latest, set `resolver = "3"` in your `Cargo.toml` so Cargo picks dependency versions that support them
