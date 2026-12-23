@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.2.1] - 2026-12-23
+
+First 0.2 release on crates.io. Tested against Cider 4.1.0.
+
+### Added
+
+- `PlayParams::catalog_id` and `PlayParams::shareable_id()`: the ID of a library track that works on other accounts.
+- Example `request_token`: get an API token through Cider's approval prompt.
+
+### Fixed
+
+- `now_playing()` and `get_queue()` (v1) reported error responses as "nothing playing" and an empty queue. They now return an error, and `CiderError::Unauthorized` for a rejected token; so does `is_playing()`.
+- `now_playing()` (v1) returned a track without a name when nothing was loaded in Cider 4.
+
 ## [0.2.0] - 2026-11-11
 
 Adds support for the v2 API introduced in Cider 4. The existing v1 methods are
@@ -53,6 +67,7 @@ unchanged and keep working on Cider 2, 3 and 4. Tested against Cider 4.0.40.
 
 Initial release.
 
+[0.2.1]: https://github.com/giorgiobrullo/cider-api/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/giorgiobrullo/cider-api/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/giorgiobrullo/cider-api/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/giorgiobrullo/cider-api/releases/tag/v0.1.0

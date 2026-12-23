@@ -155,3 +155,43 @@ async fn now_playing_returns_none_on_unparseable_json() {
         .await;
     assert!(client.now_playing().await.unwrap().is_none());
 }
+
+#[tokio::test]
+async fn now_playing_reports_server_errors() {
+    let (server, client) = common::setup().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/playback/now-playing"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&server)
+        .await;
+    assert!(client.now_playing().await.is_err());
+}
+
+#[tokio::test]
+async fn status_reads_report_a_rejected_token() {
+    let (server, client) = common::setup().await;
+    Mock::given(method("GET"))
+        .respond_with(
+            ResponseTemplate::new(403).set_body_string(r#"{"error":"UNAUTHORIZED_APP_TOKEN"}"#),
+        )
+        .mount(&server)
+        .await;
+    use cider_api::CiderError::Unauthorized;
+    assert!(matches!(client.now_playing().await, Err(Unauthorized)));
+    assert!(matches!(client.is_playing().await, Err(Unauthorized)));
+    assert!(matches!(client.get_queue().await, Err(Unauthorized)));
+}
+
+// Verbatim answer of Cider 4.1.0 with nothing loaded.
+#[tokio::test]
+async fn now_playing_is_none_for_a_stub_without_track() {
+    let (server, client) = common::setup().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/playback/now-playing"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            r#"{"status":"ok","info":{"inFavorites":false,"inLibrary":false,"shuffleMode":0,"repeatMode":0,"flavor":"256","bpm":null,"key":null}}"#,
+        ))
+        .mount(&server)
+        .await;
+    assert!(client.now_playing().await.unwrap().is_none());
+}

@@ -174,6 +174,16 @@ impl std::fmt::Debug for CiderClient {
     }
 }
 
+/// Turn an error status into an error, keeping a rejected token recognisable.
+fn check_status(resp: reqwest::Response) -> Result<reqwest::Response, CiderError> {
+    match resp.status() {
+        reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN => {
+            Err(CiderError::Unauthorized)
+        }
+        _ => Ok(resp.error_for_status()?),
+    }
+}
+
 impl CiderClient {
     /// Create a new client targeting `http://127.0.0.1:10767`.
     #[must_use]
@@ -346,12 +356,11 @@ impl CiderClient {
     ///
     /// Returns [`CiderError`] if the request fails or the response cannot be parsed.
     pub async fn is_playing(&self) -> Result<bool, CiderError> {
-        let resp: ApiResponse<IsPlayingResponse> = self
+        let resp = self
             .request(reqwest::Method::GET, "/is-playing")
             .send()
-            .await?
-            .json()
             .await?;
+        let resp: ApiResponse<IsPlayingResponse> = check_status(resp)?.json().await?;
 
         Ok(resp.data.is_playing)
     }
@@ -366,8 +375,10 @@ impl CiderClient {
     ///
     /// # Errors
     ///
-    /// Returns [`CiderError`] on network failure. Returns `Ok(None)` (not an
-    /// error) if nothing is playing or the response cannot be parsed.
+    /// Returns [`CiderError::Unauthorized`] if the token is rejected, and
+    /// [`CiderError::Http`] on network failure or any other error status.
+    /// Returns `Ok(None)` (not an error) if nothing is playing or a successful
+    /// response cannot be parsed.
     pub async fn now_playing(&self) -> Result<Option<NowPlaying>, CiderError> {
         let resp = self
             .request(reqwest::Method::GET, "/now-playing")
@@ -378,10 +389,17 @@ impl CiderClient {
             return Ok(None);
         }
 
-        match resp.json::<ApiResponse<NowPlayingResponse>>().await {
-            Ok(data) => Ok(Some(data.data.info)),
-            Err(_) => Ok(None),
-        }
+        // Read the body first, so a dropped connection stays an error instead
+        // of looking like "nothing playing".
+        let body = check_status(resp)?.bytes().await?;
+        Ok(
+            serde_json::from_slice::<ApiResponse<NowPlayingResponse>>(&body)
+                .ok()
+                .map(|r| r.data.info)
+                // With nothing loaded, Cider 4 answers with only the status
+                // fields and no track.
+                .filter(|track| !track.name.is_empty() || track.play_params.is_some()),
+        )
     }
 
     // ── Playback control ─────────────────────────────────────────────────
@@ -624,8 +642,10 @@ impl CiderClient {
     ///
     /// # Errors
     ///
-    /// Returns [`CiderError`] on network failure. Returns `Ok(vec![])` (not an
-    /// error) if the queue is empty or the format is unrecognised.
+    /// Returns [`CiderError::Unauthorized`] if the token is rejected, and
+    /// [`CiderError::Http`] on network failure or any other error status.
+    /// Returns `Ok(vec![])` (not an error) if the queue is empty or the format
+    /// of a successful response is unrecognised.
     pub async fn get_queue(&self) -> Result<Vec<QueueItem>, CiderError> {
         let resp = self.request(reqwest::Method::GET, "/queue").send().await?;
 
@@ -634,7 +654,7 @@ impl CiderClient {
             return Ok(vec![]);
         }
 
-        let text = resp.text().await?;
+        let text = check_status(resp)?.text().await?;
         match serde_json::from_str::<Vec<QueueItem>>(&text) {
             Ok(items) => Ok(items),
             Err(_) => Ok(vec![]),

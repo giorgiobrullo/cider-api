@@ -112,3 +112,14 @@ async fn queue_change_to_index_sends_correct_body() {
         .await;
     client.queue_change_to_index(4).await.unwrap();
 }
+
+#[tokio::test]
+async fn get_queue_reports_server_errors() {
+    let (server, client) = common::setup().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/playback/queue"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&server)
+        .await;
+    assert!(client.get_queue().await.is_err());
+}

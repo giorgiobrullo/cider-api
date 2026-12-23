@@ -120,16 +120,35 @@ impl Artwork {
 ///
 /// ```
 /// # use cider_api::PlayParams;
-/// let pp = PlayParams { id: "1719861213".into(), kind: "song".into() };
+/// let pp = PlayParams { id: "1719861213".into(), kind: "song".into(), catalog_id: None };
 /// assert_eq!(pp.id, "1719861213");
 /// ```
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PlayParams {
-    /// Apple Music catalog ID.
+    /// Apple Music ID: a catalog ID, or a library ID (`"i.…"`) when the track
+    /// was played from the user's library.
     pub id: String,
 
     /// Item kind — `"song"`, `"album"`, `"playlist"`, `"radioStation"`, etc.
     pub kind: String,
+
+    /// Catalog ID of a library track, if it has one.
+    #[serde(rename = "catalogId", default, skip_serializing_if = "Option::is_none")]
+    pub catalog_id: Option<String>,
+}
+
+impl PlayParams {
+    /// The ID that works on other accounts: the catalog ID of a library
+    /// track, otherwise [`id`](Self::id). `None` for a library track that has
+    /// no catalog version, such as an upload.
+    #[must_use]
+    pub fn shareable_id(&self) -> Option<&str> {
+        match &self.catalog_id {
+            Some(id) => Some(id),
+            None if self.id.starts_with("i.") => None,
+            None => Some(&self.id),
+        }
+    }
 }
 
 /// A track audio preview.
@@ -698,6 +717,17 @@ pub struct AmApiRequest {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shareable_id_prefers_the_catalog_version() {
+        let parse = |json| serde_json::from_str::<PlayParams>(json).unwrap();
+        let catalog = parse(r#"{"id":"1719861213","kind":"song"}"#);
+        assert_eq!(catalog.shareable_id(), Some("1719861213"));
+        let library = parse(r#"{"id":"i.abc","kind":"song","catalogId":"1719861213"}"#);
+        assert_eq!(library.shareable_id(), Some("1719861213"));
+        let upload = parse(r#"{"id":"i.abc","kind":"song"}"#);
+        assert_eq!(upload.shareable_id(), None);
+    }
 
     // ── NowPlaying deserialization ──
 
