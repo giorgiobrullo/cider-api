@@ -74,7 +74,14 @@ The token is sent in the `apptoken` header on every request (no `Bearer` prefix)
 
 ## Cider versions and the v2 API
 
-The methods above use Cider's v1 API, which every Cider version serves (2, 3 and 4). Cider 4 adds a much larger v2 API, available through `client.v2()`:
+| `cider-api` | Cider 2 and 3 | Cider 4 |
+|---|---|---|
+| **0.2.x** | v1 | v1, v2, events |
+| **0.1.1** | v1 | v1 |
+
+Latest release tested on Cider 4.1.0.
+
+The methods on `CiderClient` use the v1 API. `client.v2()` uses the v2 API. On Cider 2 and 3, v2 calls return `CiderError::Unsupported`. Use `server_info()` to check:
 
 ```rust
 use cider_api::{v2::RepeatMode, CiderClient};
