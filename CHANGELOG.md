@@ -1,6 +1,6 @@
 # changelog
 
-## [0.2.1] - 2026-12-23
+## [0.2.1] - 2026-12-24
 
 first 0.2 release on crates.io. 0.2.0 was only tagged.
 tested against cider 4.1.0.
